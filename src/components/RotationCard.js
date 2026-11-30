@@ -6,7 +6,7 @@ import { UNKNOWN_COLOR } from "../lib/constants";
 const md = (key) => { const d = keyToDate(key); return d.getMonth() + 1 + "/" + d.getDate(); };
 
 // 記録タブの「回転教材」。科目（教材）ごとに、何章（問・回）終わったかと、1つずつのマスを出す。
-// マスは、終わったら科目の色で塗り、復習①〜⑦が済むほど濃くする。予定に入っていてまだのマスは点線、次にやるマスは太いふち
+// マスは、終わったら科目の色で塗り、復習①〜④が済むほど濃くする。予定に入っていてまだのマスは点線、次にやるマスは太いふち
 export default function RotationCard({ app }) {
   const { schedule, matchSubject } = app;
   const mats = useMemo(() => rotationProgress(schedule.items || []), [schedule]);
