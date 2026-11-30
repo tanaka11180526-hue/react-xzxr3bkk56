@@ -607,6 +607,8 @@ export default function App() {
     try {
       await sync.pushDone(syncCfg, item, value);
       edit.settledAt = Date.now();
+      // 復習④は、スクリプト（版10〜）が済を付けずに④の日付を1か月後に書き換える。読み直して次の④を出す（2026-11-30 から）
+      if (value && item.review && item.reviewIndex === 3) refreshSchedule();
     } catch (e) {
       doneEdits.current = doneEdits.current.filter((x) => x !== edit);
       setItemDone(item, !value);

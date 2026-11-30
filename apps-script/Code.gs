@@ -1,9 +1,10 @@
 /**
  * CPA Study Tracker ⇄「CPA学習計画シート」同期スクリプト
  *
- * ・「ToDo・実績」の各行（と復習①〜⑦の日付）を読み、アプリのカレンダーに予定として渡す
+ * ・「ToDo・実績」の各行（と復習①〜④の日付）を読み、アプリのカレンダーに予定として渡す
  * ・アプリで計測した勉強時間・休憩を「アプリ記録」タブに1件ずつ書き込む
  * ・アプリで「終わった」を押したタスクは、「ToDo・実績」の達成（H列）か復習の済チェックだけを書き換える
+ *   （復習④だけは、済を付けずに④の日付を1か月後に書き換えて、④を1か月ごとに回す）
  * ・レポートの「ひとこと」を「アプリメモ」タブに書き込む
  * ・「答練結果」「答練の小問」タブ（Claude が書く）を読み、アプリの記録タブに渡す
  *
@@ -11,7 +12,7 @@
  */
 
 // このスクリプトの版。アプリはこの数字を見て、使える機能を決める
-const VERSION = 9;
+const VERSION = 10;
 
 // アプリの設定にも同じ合言葉を入れる
 const TOKEN = 'ここを自分だけの合言葉に変える';
@@ -20,7 +21,7 @@ const SPREADSHEET_ID = '';
 
 const TODO_SHEET = 'ToDo・実績';
 const TODO_FIRST_ROW = 5; // 1〜4行目は見出し
-const TODO_COLS = 24;     // A〜X
+const TODO_COLS = 18;     // A〜R
 // ToDo・実績 の列（1始まり）
 const C_DATE = 1, C_CAT = 2, C_SUBJECT = 3, C_CONTENT = 4, C_PLAN = 6, C_ACTUAL = 7, C_ACHIEVED = 8, C_MEMO = 9, C_REVIEW = 10;
 const REVIEWS = [
@@ -28,10 +29,13 @@ const REVIEWS = [
   { date: 13, done: 14, label: '復習②' },
   { date: 15, done: 16, label: '復習③' },
   { date: 17, done: 18, label: '復習④' },
-  { date: 19, done: 20, label: '復習⑤' }, // ⑤〜⑦は2026-10-27に本人が足した列（S〜X。1か月後から2週間おき）
-  { date: 21, done: 22, label: '復習⑥' },
-  { date: 23, done: 24, label: '復習⑦' },
 ];
+// 復習⑤〜⑦（S〜X列）は 2026-11-30 から使わない（④を1か月ごとに回すことにしたため）。読まないので、アプリにも出ない
+
+// 復習④に ✓ を押したときは、済を付けずに④の日付を1か月後に書き換える（④を1か月ごとに回す。2026-11-30 から）。
+// 押した日が④の日付より ROLL_LATE_DAYS 日を超えて遅いときは、押した日の1か月後にする（遅れを引きずらない）
+const ROLL_REVIEW_INDEX = 3;
+const ROLL_LATE_DAYS = 7;
 const SETTINGS_SHEET = '設定';
 const SETTINGS_SUBJECT_RANGE = 'C4:C';
 
@@ -266,8 +270,35 @@ function writeDone_(ss, body) {
       || dateKey_(v[dateCol - 1], tz, shown[dateCol - 1]) !== String(body.date || '')) {
     throw new Error('シートの予定が変わっています。予定を読み直してからもう一度押してください');
   }
+  if (review && Number(body.reviewIndex) === ROLL_REVIEW_INDEX && body.value) {
+    const due = dateKey_(v[review.date - 1], tz, shown[review.date - 1]);
+    const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+    const next = addMonth_(daysBetween_(due, today) > ROLL_LATE_DAYS ? today : due);
+    sh.getRange(row, review.date).setValue(serial_(next)); // 式の行も値で上書きする
+    sh.getRange(row, review.done).setValue(false);
+    return;
+  }
   if (review) sh.getRange(row, review.done).setValue(!!body.value);
   else sh.getRange(row, C_ACHIEVED).setValue(body.value ? DONE_MARK : '');
+}
+
+// "yyyy-MM-dd" の1か月後（EDATE と同じく、月末を超える日はその月の末日にする）
+function addMonth_(key) {
+  const p = key.split('-').map(Number);
+  const last = new Date(Date.UTC(p[0], p[1] + 1, 0)).getUTCDate(); // 次の月の日数
+  const d = new Date(Date.UTC(p[0], p[1], Math.min(p[2], last)));
+  return d.getUTCFullYear() + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + d.getUTCDate()).slice(-2);
+}
+function utcDay_(key) {
+  const p = key.split('-').map(Number);
+  return Date.UTC(p[0], p[1] - 1, p[2]) / 86400000;
+}
+function daysBetween_(from, to) {
+  return utcDay_(to) - utcDay_(from);
+}
+// シートの日付のシリアル値（1899-12-30 からの日数）
+function serial_(key) {
+  return utcDay_(key) + 25569;
 }
 
 // レポートの「ひとこと」を「アプリメモ」に書く（日付で照合。空なら行を消す）
