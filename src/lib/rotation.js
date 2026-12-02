@@ -78,6 +78,14 @@ export const MATERIALS = [
     },
   },
   {
+    id: "audit", subject: "監査", title: "論文対策講義", unit: "回", // 2026-12-02 本人の希望で足した（松本講師の論文対策講義15回）
+    units: range(1, 15).map((n) => ({ key: "l" + n, label: String(n), name: "論文対策講義" + n })),
+    match(it) {
+      const m = it.content.match(/^論文対策講義(\d+)/);
+      return it.subject === "監査" && m ? "l" + m[1] : null;
+    },
+  },
+  {
     id: "business", subject: "経営", title: "テキスト（講義）", unit: "回",
     units: range(1, 16).map((n) => ({ key: "l" + n, label: String(n), name: "レギュラー講義" + n })),
     match(it) {
