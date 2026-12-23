@@ -755,3 +755,11 @@ button.stat-tap { text-align: left; font: inherit; color: inherit; width: 100%; 
 /* 今日の予定の上の「遅れ」（PlanList.js の OverdueGroup） */
 .plan-overdue .plan-group-head .plan-content { color: #A8412F; font-weight: 700; }
 .row-tag { font-style: normal; font-size: 11px; color: #A8412F; background: #F6E3DD; border-radius: 4px; padding: 0 4px; margin-right: 5px; white-space: nowrap; }
+
+/* タイマー画面の「今日やること」：科目と「復習①」の印 */
+.today-rows { margin-left: 0; }
+.today-subj, .today-review { font-style: normal; font-size: 11px; border-radius: 4px; padding: 0 4px; margin-right: 5px; white-space: nowrap; }
+.today-subj { border-left: 4px solid var(--c); background: var(--surface-2); }
+.today-review { border: 1px solid #2B2B2B; }
+.today-done { margin: 10px 0; text-align: center; font-weight: 700; color: #34491F; }
+.done-date-input { margin-top: 10px; }

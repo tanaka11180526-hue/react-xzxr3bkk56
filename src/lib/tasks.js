@@ -98,8 +98,20 @@ export function examShort(content) {
   return s.slice(0, 4);
 }
 
+// タイマー画面の「今日やること」の並び：答練 → 管理・財計（予定も復習も）→ 講義 → その他。同じ中はシートの並びのまま（2026-12-24 から）
+const FIRST_SUBJECTS = ["管理", "財計"];
+export function todayOrder(it) {
+  if (isExamPlan(it)) return 0;
+  if (FIRST_SUBJECTS.includes(String(it.subject || "").trim())) return 1;
+  return !it.review && String(it.category || "").trim() === "講義" ? 2 : 3;
+}
+// 復習の予定の名前から、後ろの「（復習①）」を取ったもの（印を別に付けるとき用）
+export function reviewContent(it) {
+  return it.review ? String(it.content || "").replace(/（復習[①②③④]）$/, "") : it.content || "";
+}
+
 // 遅れ：今日より前の日の予定で、まだ済でないもの（答練は除く。日付の古い順）。scheduleByDate は前日の復習を1件にまとめたもの。
-// 今日の予定の上に「遅れ」のまとまりとして出し、今日の画面から ✓ や ▷ ができるようにする（2026-10-23 から。点数は今まで通り元の日に入る）
+// タイマー画面では一番下に「遅れ ◯件」、カレンダーの今日の一覧では一番上に出し、今日の画面から ✓ ができるようにする（2026-10-23 から）
 export function overdueItems(scheduleByDate, today, from) {
   return Object.keys(scheduleByDate).filter((k) => k < today && (!from || k >= from)).sort()
     .flatMap((k) => scheduleByDate[k].filter((it) => it.content && !isExamPlan(it) && !isTaskDone(it)));
