@@ -110,6 +110,18 @@ export function reviewContent(it) {
   return it.review ? String(it.content || "").replace(/（復習[①②③④]）$/, "") : it.content || "";
 }
 
+// 復習④をやった記録（シートの「復習④の記録」タブの1行：day やった日・subject・content・date その回の④の日付）
+export const rollKey = (r) => [r.subject, r.content, r.date].join("|");
+// 記録の一覧に、✓ を付けた／外した1回分を重ねる
+export function applyRoll(rolls, roll, value) {
+  const rest = (rolls || []).filter((r) => rollKey(r) !== rollKey(roll));
+  return value ? [...rest, roll] : rest;
+}
+// カレンダーのやった日に出す形にする（点数・進み具合・遅れには入れない）
+export function rollItem(r) {
+  return { date: r.day, category: "復習④", subject: r.subject, content: r.content + "（復習④）", done: true, review: true, reviewIndex: 3, rolled: true };
+}
+
 // 遅れ：今日より前の日の予定で、まだ済でないもの（答練は除く。日付の古い順）。scheduleByDate は前日の復習を1件にまとめたもの。
 // タイマー画面では一番下に「遅れ ◯件」、カレンダーの今日の一覧では一番上に出し、今日の画面から ✓ ができるようにする（2026-10-23 から）
 export function overdueItems(scheduleByDate, today, from) {

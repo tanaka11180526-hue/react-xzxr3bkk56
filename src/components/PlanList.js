@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import ScheduleItem from "./ScheduleItem";
 import { UNKNOWN_COLOR } from "../lib/constants";
-import { isPrevDayReview, isTaskDone, prevDayReviewTitle, prevDayReviewTopic } from "../lib/tasks";
+import { isPrevDayReview, isTaskDone, prevDayReviewTitle, prevDayReviewTopic, reviewContent } from "../lib/tasks";
 
 // その日の予定の一覧（カレンダーの日の一覧・タイマーの今日の予定）。
 // 予定は科目ごとのまとまりにする（1件だけの科目もまとまりにする）。
@@ -96,7 +96,9 @@ function PlanGroup({ app, items, title, label }) {
       </button>
       {open && (
         <ul className="plan-rows">
-          {items.map((it, i) => <PlanRow key={i} app={app} item={it} />)}
+          {items.map((it, i) => (it.rolled
+            ? <PlanRow key={i} app={app} item={it} badge={<em className="today-review">復習④・済</em>} label={reviewContent(it)} />
+            : <PlanRow key={i} app={app} item={it} />))}
         </ul>
       )}
     </div>
@@ -114,7 +116,7 @@ export function PlanRow({ app, item, tag, badge, label }) {
       {canMarkDone && item.row ? (
         <button className={"row-check" + (finished ? " on" : "")} onClick={() => markDone(item, !finished)}
           aria-label={finished ? "終わったを取り消す" : "終わった"}>{finished ? "✓" : ""}</button>
-      ) : <span className="row-check-space" />}
+      ) : item.rolled ? <span className="row-check on">✓</span> : <span className="row-check-space" />}
       <span className="row-name">{tag && <em className="row-tag">{tag}</em>}{badge}{label || task}{item.note && <small>{item.note}</small>}</span>
       {plan > 0 && <span className="row-plan">{plan}分</span>}
     </li>
