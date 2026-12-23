@@ -6,6 +6,7 @@
  * ・アプリで「終わった」を押したタスクは、「ToDo・実績」の達成（H列）か復習の済チェックを書き換える
  *   （復習④だけは、済を付けずに④の日付を1か月後に書き換えて、④を1か月ごとに回す）
  * ・予定日と違う日にやったときは、日付（A列、復習日の K・M・Q列）をやった日に合わせ、元の予定日を E列に残す
+ * ・復習④をいつやったかを「復習④の記録」タブに1回1行で残し、アプリのカレンダーのやった日に出す
  * ・レポートの「ひとこと」を「アプリメモ」タブに書き込む
  * ・「答練結果」「答練の小問」タブ（Claude が書く）を読み、アプリの記録タブに渡す
  *
@@ -13,7 +14,7 @@
  */
 
 // このスクリプトの版。アプリはこの数字を見て、使える機能を決める
-const VERSION = 11;
+const VERSION = 12;
 
 // アプリの設定にも同じ合言葉を入れる
 const TOKEN = 'ここを自分だけの合言葉に変える';
@@ -57,6 +58,10 @@ const NOTE_SHEET = 'アプリメモ';
 const NOTE_HEADERS = ['日付', 'ひとこと', '更新'];
 const DONE_MARK = '〇';
 
+// 復習④は ✓ を押すと日付が次の月に進むので、いつやったかをここに残す（2026-12-24 から）
+const ROLL_SHEET = '復習④の記録';
+const ROLL_HEADERS = ['やった日', '科目', 'やること', '④の日付'];
+
 // 答練（Claude が書くタブ。アプリは読むだけ）
 const EXAM_SHEET = '答練結果';
 const EXAM_KEYS = ['id', 'date', 'subject', 'name', 'part', 'topic', 'score', 'full', 'avg', 'pass', 'dev', 'rate', 'rank', 'takers', 'grade'];
@@ -73,7 +78,7 @@ function doGet(e) {
   if (p.action === 'ping') return json_({ ok: true, version: VERSION });
   if (p.action === 'schedule') {
     const ss = spreadsheet_();
-    return json_({ ok: true, version: VERSION, items: readSchedule_(ss), subjects: readSubjects_(ss) });
+    return json_({ ok: true, version: VERSION, items: readSchedule_(ss), subjects: readSubjects_(ss), rolls: readRolls_(ss) });
   }
   if (p.action === 'exams') {
     const ss = spreadsheet_();
@@ -93,6 +98,7 @@ function doPost(e) {
   const actions = {
     logs: function (ss) { writeLogs_(ss, body.upsert || [], body.remove || []); },
     done: function (ss) { return writeDone_(ss, body); },
+    rolls: function (ss) { (body.rolls || []).forEach(function (r) { writeRoll_(ss, r); }); },
     notes: function (ss) { writeNotes_(ss, body.notes || []); },
   };
   if (!actions[body.action]) return json_({ ok: false, error: '不明な操作です' });
@@ -186,6 +192,18 @@ function readSchedule_(ss) {
   return readTodo_(ss).rows.reduce(function (items, r) { return items.concat(rowItems_(r)); }, []);
 }
 
+// 「復習④の記録」の中身（やった日・科目・やること・④の日付）
+function readRolls_(ss) {
+  const sh = ss.getSheetByName(ROLL_SHEET);
+  if (!sh || sh.getLastRow() < 2) return [];
+  const tz = ss.getSpreadsheetTimeZone();
+  const range = sh.getRange(2, 1, sh.getLastRow() - 1, ROLL_HEADERS.length);
+  const shown = range.getDisplayValues();
+  return range.getValues().map(function (v, i) {
+    return { day: dateKey_(v[0], tz, shown[i][0]), subject: String(v[1]).trim(), content: String(v[2]).trim(), date: dateKey_(v[3], tz, shown[i][3]), row: i + 2 };
+  }).filter(function (r) { return r.day && r.content; });
+}
+
 function readSubjects_(ss) {
   const sh = ss.getSheetByName(SETTINGS_SHEET);
   if (!sh) return [];
@@ -275,7 +293,7 @@ function writeLogs_(ss, upsert, remove) {
 // body.doneDate（やった日）が予定日と違えば、日付もやった日に合わせる（2026-12-24 から）：
 //   予定 … A列をやった日にして、元の予定日を E列に残す。値で入っている復習日は数え直す（答練の行は動かさない）
 //   復習①② … その復習日（K・M列）をやった日にする
-//   復習④ … 次の日付を、やった日から見て決める
+//   復習④ … 次の日付を、やった日から見て決める。やった日は「復習④の記録」に1行残す（✓ を外すと、④の日付 body.due の行を消す）
 // 書き換えた日付は changed（列・前・後）で返す。✓ を外すときに undo で受け取って元に戻す。
 // 行番号がずれていたら書き換えない（アプリが予定を読み直してからやり直す）
 function writeDone_(ss, body) {
@@ -302,7 +320,9 @@ function writeDone_(ss, body) {
     cell.setNumberFormat(DATE_FORMAT).setValue(serial_(key)); // 式の行も値で上書きする
   };
   let kept = 0;
+  const roll = { subject: String(v[C_SUBJECT - 1]).trim(), content: String(v[C_CONTENT - 1]).trim() };
   if (!body.value) {
+    if (index === ROLL_REVIEW_INDEX) removeRoll_(ss, Object.assign(roll, { date: String(body.due || '') }));
     kept = undoDates_(sh, row, tz, body.undo);
     // 元の日付の控えがアプリに無くても、予定日は E列から戻せる
     if (!review && !(body.undo && body.undo.length)) {
@@ -317,6 +337,7 @@ function writeDone_(ss, body) {
     sh.getRange(row, review ? review.done : C_ACHIEVED).setValue(review ? false : '');
   } else if (index === ROLL_REVIEW_INDEX) {
     const day = doneDate || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+    writeRoll_(ss, Object.assign(roll, { day: day, date: planned })); // 先に残す（ここで失敗したら④の日付も進めない）
     setDate(review.date, addMonth_(daysBetween_(planned, day) > ROLL_LATE_DAYS ? day : planned));
     sh.getRange(row, review.done).setValue(false);
   } else if (review) {
@@ -335,7 +356,32 @@ function writeDone_(ss, body) {
   }
   SpreadsheetApp.flush(); // 式の復習日を計算し直してから読む
   const after = sh.getRange(row, 1, 1, TODO_COLS);
-  return { changed: changed, kept: kept, items: rowItems_(todoRow_(after.getValues()[0], after.getDisplayValues()[0], row, tz)) };
+  return { changed: changed, kept: kept, rolled: index === ROLL_REVIEW_INDEX, items: rowItems_(todoRow_(after.getValues()[0], after.getDisplayValues()[0], row, tz)) };
+}
+
+// 「復習④の記録」の中で、同じ回（科目・やること・④の日付が同じ）の行。なければ undefined
+function findRoll_(ss, r) {
+  return readRolls_(ss).filter(function (x) { return x.subject === r.subject && x.content === r.content && x.date === r.date; })[0];
+}
+
+// 復習④をやった日を1行残す。同じ回の行がもうあれば、やった日だけ書き直す（二重に入れない）
+function writeRoll_(ss, r) {
+  if (!isDateKey_(r.day) || !isDateKey_(r.date) || !r.content) return;
+  let sh = ss.getSheetByName(ROLL_SHEET);
+  if (!sh) {
+    sh = ss.insertSheet(ROLL_SHEET);
+    sh.getRange(1, 1, 1, ROLL_HEADERS.length).setValues([ROLL_HEADERS]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  const found = findRoll_(ss, r);
+  const row = found ? found.row : sh.getLastRow() + 1;
+  sh.getRange(row, 1).setNumberFormat(DATE_FORMAT);
+  sh.getRange(row, 4).setNumberFormat(DATE_FORMAT);
+  sh.getRange(row, 1, 1, ROLL_HEADERS.length).setValues([[serial_(r.day), r.subject, r.content, serial_(r.date)]]);
+}
+function removeRoll_(ss, r) {
+  const found = findRoll_(ss, r);
+  if (found) ss.getSheetByName(ROLL_SHEET).deleteRow(found.row);
 }
 
 // セルの今の中身：空なら null、式なら { f: 式 }、日付なら { v: "yyyy-MM-dd" }。式は行がずれても戻せるように R1C1 の書き方で持つ

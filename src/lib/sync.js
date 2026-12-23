@@ -24,7 +24,7 @@ export async function ping(cfg) {
 
 export async function fetchSchedule(cfg) {
   const data = await readJson(await fetch(withQuery(cfg.url, { action: "schedule", token: cfg.token, _: Date.now() }), { cache: "no-store" }));
-  return { items: data.items || [], subjects: data.subjects || [], version: data.version || 0 };
+  return { items: data.items || [], subjects: data.subjects || [], version: data.version || 0, rolls: data.rolls || [] };
 }
 
 // Content-Type を text/plain にすると CORS のプリフライトが発生しない
@@ -47,11 +47,18 @@ export const FEATURE_VERSION = 6;
 // 予定を「終わった」にする／戻す（シートの達成 H列、または復習の済チェックを書き換える）。
 // 版 11 以上では、doneDate（やった日）が予定日と違うと日付もやった日に合わせ、書き換えた日付（changed）とその行の今の予定（items）が返る。
 // undo は ✓ を外すときに渡す、付けたときの changed
-export async function pushDone(cfg, item, value, { doneDate, undo } = {}) {
-  return post(cfg, "done", { row: item.row, reviewIndex: item.review ? item.reviewIndex : null, date: item.date, content: item.src, value, doneDate, undo });
+export async function pushDone(cfg, item, value, { doneDate, undo, due } = {}) {
+  return post(cfg, "done", { row: item.row, reviewIndex: item.review ? item.reviewIndex : null, date: item.date, content: item.src, value, doneDate, undo, due });
 }
 // この版以上のスクリプトなら、やった日を送れる
 export const DONE_DATE_VERSION = 11;
+
+// この版以上のスクリプトは、復習④をいつやったかを「復習④の記録」タブに残す。✓ を外すときは due（その回の④の日付）で行を探して消す。
+// 版 11 のときに ✓ を押した分は、pushRolls であとから送る
+export const ROLL_LOG_VERSION = 12;
+export async function pushRolls(cfg, rolls) {
+  await post(cfg, "rolls", { rolls });
+}
 
 // レポートの「ひとこと」を「アプリメモ」タブに送る
 export async function pushNotes(cfg, notes) {

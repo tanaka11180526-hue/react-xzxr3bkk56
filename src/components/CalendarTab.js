@@ -13,7 +13,7 @@ const MAX_CHIPS = 4;
 const WEEK_ORDER = [0, 1, 2, 3, 4, 5, 6];
 
 export default function CalendarTab({ app }) {
-  const { days, scheduleByDate, matchSubject, configured, schedule, scheduleState, refreshSchedule } = app;
+  const { days, scheduleByDate, rollsByDate, matchSubject, configured, schedule, scheduleState, refreshSchedule } = app;
   const [month, setMonth] = useState(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), 1); });
   const [selected, setSelected] = useState(null);
   const [mode, setMode] = useState("plan"); // plan：ふつうの予定（答練は除く）／ time：勉強時間だけ（TimeCalendar）／ exam：答練だけ
@@ -67,7 +67,7 @@ export default function CalendarTab({ app }) {
           const key = toKey(new Date(year, m, i + 1));
           const dow = (firstDow + i) % 7;
           if (mode === "exam") return <ExamCell key={key} app={app} dateKey={key} dow={dow} today={today} onClick={() => setSelected(key)} />;
-          const all = (scheduleByDate[key] || []).filter((p) => !isExamPlan(p));
+          const all = [...(scheduleByDate[key] || []).filter((p) => !isExamPlan(p)), ...(rollsByDate[key] || [])]; // ④をやった日にも復習の札を出す
           // 札は科目ごとに1枚（科目名。シートに出てくる順）。「前日の復習」は何行あっても札1枚（一番下）。予定の中身はマスを押すと出る（2026-10-19 から）
           // 一回目と復習①〜④は札を分け、復習は薄い科目の色の地に科目の色の枠にする（2026-11-12 白地から変えた）（並びは一回目 → 復習 → 前日復習。2026-11-12 本人の希望）
           const chips = [];
@@ -123,8 +123,8 @@ function SyncStatus({ configured, schedule, state, onRefresh }) {
 }
 
 function DaySheet({ app, dateKey, onClose }) {
-  const { scheduleByDate, days, subjects, openDay, openReport } = app;
-  const plans = (scheduleByDate[dateKey] || []).filter((p) => !isExamPlan(p)); // 答練は「答練」のカレンダーに出す
+  const { scheduleByDate, rollsByDate, days, subjects, openDay, openReport } = app;
+  const plans = [...(scheduleByDate[dateKey] || []).filter((p) => !isExamPlan(p)), ...(rollsByDate[dateKey] || [])]; // 答練は「答練」のカレンダーに出す。④はやった日に「復習④・済」で出す
   const day = days[dateKey] || { total: 0, by: {} };
   const overdue = dateKey === todayKey() ? overdueItems(scheduleByDate, dateKey, RECORDS_FROM) : []; // 今日の日を開いたときだけ遅れも出す
   return (

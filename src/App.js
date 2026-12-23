@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { load, save, remove as removeKey, makeId, usePersisted } from "./lib/storage";
 import { DAY_MS, addDays, dayStart, nextMidnight, splitByDay, toKey, todayKey } from "./lib/time";
-import { syncTaskNames, prevDayReviewLast, combinePrevDayReviews, isExamPlan, isPrevDayReview, isTaskDone, prevDayReviewTask } from "./lib/tasks";
+import { syncTaskNames, prevDayReviewLast, combinePrevDayReviews, isExamPlan, isPrevDayReview, isTaskDone, prevDayReviewTask, applyRoll, rollItem, rollKey } from "./lib/tasks";
 import * as sync from "./lib/sync";
 import { BREAK_LIMIT_MS, DEFAULT_SUBJECTS, PAUSE_LIMIT_MS, RECORDS_FROM } from "./lib/constants";
 import TimerTab from "./components/TimerTab";
@@ -150,6 +150,10 @@ function applyEdit(items, edit) {
   return items.map((it) => (sameRow(it, edit.item) && reviewNo(it) === reviewNo(edit.item)
     ? { ...withDone(it, edit.value), date: edit.date } : it));
 }
+// 復習④をやった記録にも、書き終わった ✓ を重ねる（edit.roll）
+const applyRollEdit = (rolls, edit) => (edit.roll ? applyRoll(rolls, edit.roll, edit.value) : rolls);
+// 復習④の控え（cpa_done_undo の1件）を「復習④の記録」の1行の形にする。day のない控え（版11のころ）は、押した日をやった日とみなす
+const rollOf = (u) => ({ day: u.day || u.pressed, subject: String(u.item.subject || "").trim(), content: u.item.src, date: u.item.date });
 const UNDO_KEEP_DAYS = 60; // ✓ を外したときに日付を元に戻すための控えを残す日数
 
 const EXAM_REFRESH_MS = 30 * 60 * 1000;
@@ -488,10 +492,10 @@ export default function App() {
     setScheduleState({ status: "loading" });
     const startedAt = Date.now();
     try {
-      const { items, subjects: sheetSubjects, version } = await sync.fetchSchedule(syncCfg);
+      const { items, subjects: sheetSubjects, version, rolls } = await sync.fetchSchedule(syncCfg);
       // 読み始める前に書き終わった ✓ は、もう読んだ結果に入っている
       doneEdits.current = doneEdits.current.filter((e) => !e.settledAt || e.settledAt > startedAt);
-      setSchedule({ items: doneEdits.current.reduce(applyEdit, items), sheetSubjects, version, at: Date.now() });
+      setSchedule({ items: doneEdits.current.reduce(applyEdit, items), rolls: doneEdits.current.reduce(applyRollEdit, rolls), sheetSubjects, version, at: Date.now() });
       setScheduleState({ status: "ok" });
     } catch (e) {
       setScheduleState({ status: "error", message: e.message });
@@ -598,7 +602,7 @@ export default function App() {
 
   const canMarkDone = configured && (schedule.version || 0) >= sync.FEATURE_VERSION;
   const canDateDone = canMarkDone && (schedule.version || 0) >= sync.DONE_DATE_VERSION;
-  // ✓ で日付を書き換えたときの控え（✓ を外すと元の日付に戻す）。{ item：押す前の予定, date：書き換えたあとの日付, changed, pressed：押した日 }
+  // ✓ で日付を書き換えたときの控え（✓ を外すと元の日付に戻す）。{ item：押す前の予定, date：書き換えたあとの日付, changed, pressed：押した日, day：やった日, logged：「復習④の記録」に書いたか }
   const [doneUndo, setDoneUndo] = usePersisted("cpa_done_undo", []);
   const [askDone, setAskDone] = useState(null); // いつやったかを聞いている予定
   // 予定日と違う日に ✓ を押したら、いつやったかを聞く（2026-12-24 から）。答練と復習③は日付を動かさないので聞かない
@@ -617,20 +621,21 @@ export default function App() {
     const roll = reviewNo(item) === ROLL_REVIEW;
     const edit = { item, value, date: undo ? undo.item.date : value && !roll ? doneDate : item.date, settledAt: 0 };
     const before = (schedule.items || []).filter((it) => sameRow(it, item));
-    const show = (e) => setSchedule((sc) => ({ ...sc, items: applyEdit(sc.items, e) }));
+    const show = (e) => setSchedule((sc) => ({ ...sc, items: applyEdit(sc.items, e), rolls: applyRollEdit(sc.rolls, e) }));
     doneEdits.current.push(edit);
     show(edit);
     try {
-      const res = await sync.pushDone(syncCfg, item, value, canDateDone ? { doneDate: value ? doneDate : undefined, undo: undo ? undo.changed : undefined } : {});
+      const res = await sync.pushDone(syncCfg, item, value, canDateDone ? { doneDate: value ? doneDate : undefined, undo: undo ? undo.changed : undefined, due: undo ? undo.item.date : undefined } : {});
       edit.settledAt = Date.now();
       if (res.items) {
         edit.items = res.items;
+        if (res.rolled && (value || undo)) edit.roll = value ? rollOf({ item, day: doneDate }) : rollOf(undo);
         show(edit);
         const now = res.items.find((it) => reviewNo(it) === reviewNo(item));
         setDoneUndo((list) => {
           const from = addDays(todayKey(), -UNDO_KEEP_DAYS);
-          const rest = list.filter((u) => u !== undo && u.pressed >= from);
-          return value && now && res.changed.length ? [...rest, { item, date: now.date, changed: res.changed, pressed: todayKey() }] : rest;
+          const rest = list.filter((u) => !(undo && sameTask(u.item, undo.item) && u.date === undo.date) && u.pressed >= from);
+          return value && now && res.changed.length ? [...rest, { item, date: now.date, changed: res.changed, pressed: todayKey(), day: doneDate, logged: !!res.rolled }] : rest;
         });
         if (res.kept) setToast("あとからシートで変わった日付は、元に戻さずそのままにしました");
       } else if (value && roll) refreshSchedule(); // 版10のスクリプトは④の日付だけ進めて返事に入れないので、読み直して次の④を出す
@@ -644,8 +649,29 @@ export default function App() {
   // 今日 ✓ を押した復習④。日付が次の月に進んで今日の予定から消えるので、今日のうちは「済」として出し、✓ を外せるようにする
   const rolledToday = useMemo(() => doneUndo.filter((u) => u.pressed === todayKey() && reviewNo(u.item) === ROLL_REVIEW).flatMap((u) => {
     const now = (schedule.items || []).find((it) => sameTask(it, u.item) && it.date === u.date && !it.done);
-    return now ? [{ ...now, done: true }] : [];
+    return now ? [{ ...now, done: true, rolled: true, roll: rollOf(u) }] : [];
   }), [doneUndo, schedule]);
+  // まだシートの「復習④の記録」に入っていない分（版11のスクリプトのときに ✓ を押した分）は、使えるようになったら送る
+  const unlogged = useMemo(() => doneUndo.filter((u) => reviewNo(u.item) === ROLL_REVIEW && !u.logged), [doneUndo]);
+  const sendingRolls = useRef(false);
+  useEffect(() => {
+    if (!configured || !unlogged.length || (schedule.version || 0) < sync.ROLL_LOG_VERSION || sendingRolls.current) return;
+    sendingRolls.current = true;
+    sync.pushRolls(syncCfg, unlogged.map(rollOf)).then(() => {
+      setSchedule((sc) => ({ ...sc, rolls: unlogged.reduce((list, u) => applyRoll(list, rollOf(u), true), sc.rolls) }));
+      setDoneUndo((list) => list.map((u) => (unlogged.includes(u) ? { ...u, logged: true } : u)));
+    }).catch(() => {}) // 失敗したら、次に予定を読んだときにもう一度送る
+      .finally(() => { sendingRolls.current = false; });
+  }, [configured, unlogged, schedule.version, schedule.at, syncCfg, setSchedule, setDoneUndo]);
+  // カレンダーのやった日に出す復習④。今日 ✓ を押した分は、カレンダーからも ✓ を外せるように予定の行のまま出す
+  const rollsByDate = useMemo(() => {
+    const map = {};
+    unlogged.reduce((list, u) => applyRoll(list, rollOf(u), true), schedule.rolls || []).forEach((r) => {
+      const now = rolledToday.find((it) => rollKey(it.roll) === rollKey(r));
+      (map[r.day] = map[r.day] || []).push(now || rollItem(r));
+    });
+    return map;
+  }, [unlogged, schedule.rolls, rolledToday]);
 
   useEffect(() => {
     if (!toast) return;
@@ -702,7 +728,7 @@ export default function App() {
     examDate, setExamDate, days, breakDays, scheduleByDate, schedule, scheduleState, refreshSchedule, matchSubject,
     viewDate, setViewDate, openDay, setEditor, openReport: setReport, syncCfg, setSyncCfg, syncState, pending, flush, queueAll, configured,
     addEntries, updateEntry, deleteEntry, setLogs, setBreaks, queue,
-    canMarkDone, markDone, rolledToday, notes, setNote, exams, scoreLogs, examsOn, examsStatus, loadExams,
+    canMarkDone, markDone, rolledToday, rollsByDate, notes, setNote, exams, scoreLogs, examsOn, examsStatus, loadExams,
   };
 
   const syncError = syncState.status === "error" || scheduleState.status === "error";
