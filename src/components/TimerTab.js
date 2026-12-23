@@ -1,6 +1,7 @@
 import React from "react";
 import { addDays, dayStart, fmtClock, fmtDateJa, fmtHMS, todayKey } from "../lib/time";
 import PlanList from "./PlanList";
+import TodayList from "./TodayList";
 import NotebookHero from "./NotebookHero";
 import { useSwipe } from "../lib/swipe";
 import { overdueItems } from "../lib/tasks";
@@ -10,13 +11,13 @@ const HOURS = Array.from({ length: 24 }, (_, i) => i);
 const BLOCK_MS = 5 * 60000;
 
 export default function TimerTab({ app }) {
-  const { subjects, viewDate, setViewDate, days, breakDays, breakColor, scheduleByDate, setEditor } = app;
+  const { subjects, viewDate, setViewDate, days, breakDays, breakColor, scheduleByDate, rolledToday, setEditor } = app;
   const today = todayKey();
   const isToday = viewDate === today;
   const day = days[viewDate] || { total: 0, by: {} };
   const breakSecs = (breakDays[viewDate] || { total: 0 }).total;
   // 上の日付で選んだ日の予定を出す（計測を始められるのは今日の予定だけ）
-  const plans = scheduleByDate[viewDate] || [];
+  const plans = [...(scheduleByDate[viewDate] || []), ...(isToday ? rolledToday : [])];
   const overdue = isToday ? overdueItems(scheduleByDate, today, RECORDS_FROM) : []; // 遅れは今日の画面にだけ出す
   const studied = subjects.filter((s) => day.by[s.id]).sort((a, b) => day.by[b.id] - day.by[a.id]);
   // ノートの絵の上で横にスライドすると日付を動かす（今日より先には行かない）
@@ -39,8 +40,8 @@ export default function TimerTab({ app }) {
 
       {(plans.length > 0 || overdue.length > 0) && (
         <section className="card section">
-          <div className="section-title">{isToday ? "今日" : fmtDateJa(viewDate)}の予定</div>
-          <PlanList app={app} plans={plans} overdue={overdue} />
+          <div className="section-title">{isToday ? "今日やること" : fmtDateJa(viewDate) + "の予定"}</div>
+          {isToday ? <TodayList app={app} plans={plans} overdue={overdue} /> : <PlanList app={app} plans={plans} />}
         </section>
       )}
 

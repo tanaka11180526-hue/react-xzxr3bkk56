@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { load, save, remove as removeKey, makeId, usePersisted } from "./lib/storage";
-import { DAY_MS, dayStart, nextMidnight, splitByDay, toKey, todayKey } from "./lib/time";
-import { syncTaskNames, prevDayReviewLast, combinePrevDayReviews, isPrevDayReview, isTaskDone, prevDayReviewTask } from "./lib/tasks";
+import { DAY_MS, addDays, dayStart, nextMidnight, splitByDay, toKey, todayKey } from "./lib/time";
+import { syncTaskNames, prevDayReviewLast, combinePrevDayReviews, isExamPlan, isPrevDayReview, isTaskDone, prevDayReviewTask } from "./lib/tasks";
 import * as sync from "./lib/sync";
 import { BREAK_LIMIT_MS, DEFAULT_SUBJECTS, PAUSE_LIMIT_MS, RECORDS_FROM } from "./lib/constants";
 import TimerTab from "./components/TimerTab";
 import LongStudyCheck from "./components/LongStudyCheck";
+import DoneDateSheet from "./components/DoneDateSheet";
 import CalendarTab from "./components/CalendarTab";
 import StatsTab from "./components/StatsTab";
 import Settings from "./components/Settings";
@@ -133,10 +134,23 @@ function buildDays(list, getKey) {
 function withDone(it, value) {
   return it.review ? { ...it, done: value } : { ...it, achieved: value ? "〇" : "" };
 }
-// シートの同じ予定か（行番号・復習の何回目か・日付で見る）
-function sameItem(a, b) {
-  return a.row === b.row && !!a.review === !!b.review && (a.reviewIndex ?? null) === (b.reviewIndex ?? null) && a.date === b.date;
+const reviewNo = (it) => (it.review ? it.reviewIndex : null); // 復習①＝0 〜 ④＝3。予定そのものは null
+const ROLL_REVIEW = 3; // 復習④。✓ を押すと、済は付かずに日付が1か月後に進む
+const sameRow = (a, b) => a.row === b.row && a.src === b.src;
+const sameTask = (a, b) => a.src === b.src && a.subject === b.subject && reviewNo(a) === reviewNo(b); // 行がずれても同じ予定か
+
+// 予定の一覧に、✓ の変更を1つ重ねる。シートに書き終わっていれば（edit.items）、その行をシートの返事で置き換える
+function applyEdit(items, edit) {
+  if (edit.items) {
+    const at = items.findIndex((it) => sameRow(it, edit.item));
+    if (at < 0) return items;
+    const rest = items.filter((it) => !sameRow(it, edit.item));
+    return [...rest.slice(0, at), ...edit.items, ...rest.slice(at)];
+  }
+  return items.map((it) => (sameRow(it, edit.item) && reviewNo(it) === reviewNo(edit.item)
+    ? { ...withDone(it, edit.value), date: edit.date } : it));
 }
+const UNDO_KEEP_DAYS = 60; // ✓ を外したときに日付を元に戻すための控えを残す日数
 
 const EXAM_REFRESH_MS = 30 * 60 * 1000;
 const EXAM_RETRY_MS = [2000, 5000]; // 答練の読み込みに失敗したとき、読み直すまでの待ち時間
@@ -468,7 +482,7 @@ export default function App() {
 
   // ✓ を押した予定（シートに書いている途中か、書き終わった直後）。押す前に読み始めた予定の読み込みが返ってくると、
   // ✓ の前の状態で上書きして ✓ が外れて見えるので、読み込んだ結果にこれを重ねる（2026-11-13 から）
-  const doneEdits = useRef([]); // { item, value, settledAt }（settledAt は書き終わった時刻。書いている途中は 0）
+  const doneEdits = useRef([]); // { item, value, date, items, settledAt }（settledAt は書き終わった時刻。書いている途中は 0）
   const refreshSchedule = useCallback(async () => {
     if (!configured) return;
     setScheduleState({ status: "loading" });
@@ -476,13 +490,8 @@ export default function App() {
     try {
       const { items, subjects: sheetSubjects, version } = await sync.fetchSchedule(syncCfg);
       // 読み始める前に書き終わった ✓ は、もう読んだ結果に入っている
-      doneEdits.current = doneEdits.current.filter((e) => !e.settledAt || e.settledAt >= startedAt);
-      const edits = doneEdits.current;
-      const fixed = edits.length ? items.map((it) => {
-        const e = edits.filter((x) => sameItem(x.item, it)).pop();
-        return e ? withDone(it, e.value) : it;
-      }) : items;
-      setSchedule({ items: fixed, sheetSubjects, version, at: Date.now() });
+      doneEdits.current = doneEdits.current.filter((e) => !e.settledAt || e.settledAt > startedAt);
+      setSchedule({ items: doneEdits.current.reduce(applyEdit, items), sheetSubjects, version, at: Date.now() });
       setScheduleState({ status: "ok" });
     } catch (e) {
       setScheduleState({ status: "error", message: e.message });
@@ -585,37 +594,58 @@ export default function App() {
     loadExams();
   }, [tab, scheduleOk, examsOn, loadExams]);
 
-  // ── 予定を「終わった」にする（シートの達成 H列／復習の済チェックだけを書き換える）──
+  // ── 予定を「終わった」にする（シートの達成 H列／復習の済チェックを書き換える。予定日と違う日にやったら、日付もやった日に合わせる）──
 
   const canMarkDone = configured && (schedule.version || 0) >= sync.FEATURE_VERSION;
-  const setItemDone = useCallback((item, value) => {
-    setSchedule((sc) => ({
-      ...sc,
-      items: sc.items.map((it) => (sameItem(it, item) ? withDone(it, value) : it)),
-    }));
-  }, [setSchedule]);
-  async function markDone(item, value) {
+  const canDateDone = canMarkDone && (schedule.version || 0) >= sync.DONE_DATE_VERSION;
+  // ✓ で日付を書き換えたときの控え（✓ を外すと元の日付に戻す）。{ item：押す前の予定, date：書き換えたあとの日付, changed, pressed：押した日 }
+  const [doneUndo, setDoneUndo] = usePersisted("cpa_done_undo", []);
+  const [askDone, setAskDone] = useState(null); // いつやったかを聞いている予定
+  // 予定日と違う日に ✓ を押したら、いつやったかを聞く（2026-12-24 から）。答練と復習③は日付を動かさないので聞かない
+  function markDone(item, value) {
+    if (value && canDateDone && item.date !== todayKey() && !isExamPlan(item) && reviewNo(item) !== 2) return setAskDone(item);
+    writeDone(item, value, item.date);
+  }
+  async function writeDone(item, value, doneDate) {
     // まとめた「前日の復習」は、元の行のうち状態がちがうものに順に付ける／外す
     if (item.parts) {
-      for (const part of item.parts) if (isTaskDone(part) !== value) await markDone(part, value);
+      for (const part of item.parts) if (isTaskDone(part) !== value) await writeDone(part, value, doneDate);
       return;
     }
     if (!canMarkDone || !item.row) return;
-    const edit = { item, value, settledAt: 0 };
+    const undo = value ? null : doneUndo.find((u) => sameTask(u.item, item) && u.date === item.date);
+    const roll = reviewNo(item) === ROLL_REVIEW;
+    const edit = { item, value, date: undo ? undo.item.date : value && !roll ? doneDate : item.date, settledAt: 0 };
+    const before = (schedule.items || []).filter((it) => sameRow(it, item));
+    const show = (e) => setSchedule((sc) => ({ ...sc, items: applyEdit(sc.items, e) }));
     doneEdits.current.push(edit);
-    setItemDone(item, value);
+    show(edit);
     try {
-      await sync.pushDone(syncCfg, item, value);
+      const res = await sync.pushDone(syncCfg, item, value, canDateDone ? { doneDate: value ? doneDate : undefined, undo: undo ? undo.changed : undefined } : {});
       edit.settledAt = Date.now();
-      // 復習④は、スクリプト（版10〜）が済を付けずに④の日付を1か月後に書き換える。読み直して次の④を出す（2026-11-30 から）
-      if (value && item.review && item.reviewIndex === 3) refreshSchedule();
+      if (res.items) {
+        edit.items = res.items;
+        show(edit);
+        const now = res.items.find((it) => reviewNo(it) === reviewNo(item));
+        setDoneUndo((list) => {
+          const from = addDays(todayKey(), -UNDO_KEEP_DAYS);
+          const rest = list.filter((u) => u !== undo && u.pressed >= from);
+          return value && now && res.changed.length ? [...rest, { item, date: now.date, changed: res.changed, pressed: todayKey() }] : rest;
+        });
+        if (res.kept) setToast("あとからシートで変わった日付は、元に戻さずそのままにしました");
+      } else if (value && roll) refreshSchedule(); // 版10のスクリプトは④の日付だけ進めて返事に入れないので、読み直して次の④を出す
     } catch (e) {
       doneEdits.current = doneEdits.current.filter((x) => x !== edit);
-      setItemDone(item, !value);
+      show({ item, items: before });
       setToast("シートに書けませんでした：" + e.message);
       refreshSchedule();
     }
   }
+  // 今日 ✓ を押した復習④。日付が次の月に進んで今日の予定から消えるので、今日のうちは「済」として出し、✓ を外せるようにする
+  const rolledToday = useMemo(() => doneUndo.filter((u) => u.pressed === todayKey() && reviewNo(u.item) === ROLL_REVIEW).flatMap((u) => {
+    const now = (schedule.items || []).find((it) => sameTask(it, u.item) && it.date === u.date && !it.done);
+    return now ? [{ ...now, done: true }] : [];
+  }), [doneUndo, schedule]);
 
   useEffect(() => {
     if (!toast) return;
@@ -672,7 +702,7 @@ export default function App() {
     examDate, setExamDate, days, breakDays, scheduleByDate, schedule, scheduleState, refreshSchedule, matchSubject,
     viewDate, setViewDate, openDay, setEditor, openReport: setReport, syncCfg, setSyncCfg, syncState, pending, flush, queueAll, configured,
     addEntries, updateEntry, deleteEntry, setLogs, setBreaks, queue,
-    canMarkDone, markDone, notes, setNote, exams, scoreLogs, examsOn, examsStatus, loadExams,
+    canMarkDone, markDone, rolledToday, notes, setNote, exams, scoreLogs, examsOn, examsStatus, loadExams,
   };
 
   const syncError = syncState.status === "error" || scheduleState.status === "error";
@@ -713,6 +743,10 @@ export default function App() {
       {report && <DailyReport app={app} dateKey={report} onClose={() => setReport(null)} />}
       {longCheck && timer.mode === "study" && timer.start === longCheck.start && (
         <LongStudyCheck app={app} onClose={() => setLongCheck(null)} />
+      )}
+      {askDone && (
+        <DoneDateSheet item={askDone} onClose={() => setAskDone(null)}
+          onPick={(date) => { setAskDone(null); writeDone(askDone, true, date); }} />
       )}
       {toast && <div className="toast" onClick={() => setToast(null)}>{toast}</div>}
     </div>

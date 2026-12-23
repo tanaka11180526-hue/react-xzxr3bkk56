@@ -3,8 +3,9 @@
  *
  * ・「ToDo・実績」の各行（と復習①〜④の日付）を読み、アプリのカレンダーに予定として渡す
  * ・アプリで計測した勉強時間・休憩を「アプリ記録」タブに1件ずつ書き込む
- * ・アプリで「終わった」を押したタスクは、「ToDo・実績」の達成（H列）か復習の済チェックだけを書き換える
+ * ・アプリで「終わった」を押したタスクは、「ToDo・実績」の達成（H列）か復習の済チェックを書き換える
  *   （復習④だけは、済を付けずに④の日付を1か月後に書き換えて、④を1か月ごとに回す）
+ * ・予定日と違う日にやったときは、日付（A列、復習日の K・M・Q列）をやった日に合わせ、元の予定日を E列に残す
  * ・レポートの「ひとこと」を「アプリメモ」タブに書き込む
  * ・「答練結果」「答練の小問」タブ（Claude が書く）を読み、アプリの記録タブに渡す
  *
@@ -12,7 +13,7 @@
  */
 
 // このスクリプトの版。アプリはこの数字を見て、使える機能を決める
-const VERSION = 10;
+const VERSION = 11;
 
 // アプリの設定にも同じ合言葉を入れる
 const TOKEN = 'ここを自分だけの合言葉に変える';
@@ -23,7 +24,7 @@ const TODO_SHEET = 'ToDo・実績';
 const TODO_FIRST_ROW = 5; // 1〜4行目は見出し
 const TODO_COLS = 18;     // A〜R
 // ToDo・実績 の列（1始まり）
-const C_DATE = 1, C_CAT = 2, C_SUBJECT = 3, C_CONTENT = 4, C_PLAN = 6, C_ACTUAL = 7, C_ACHIEVED = 8, C_MEMO = 9, C_REVIEW = 10;
+const C_DATE = 1, C_CAT = 2, C_SUBJECT = 3, C_CONTENT = 4, C_ORIGINAL = 5, C_PLAN = 6, C_ACTUAL = 7, C_ACHIEVED = 8, C_MEMO = 9, C_REVIEW = 10;
 const REVIEWS = [
   { date: 11, done: 12, label: '復習①' },
   { date: 13, done: 14, label: '復習②' },
@@ -33,9 +34,18 @@ const REVIEWS = [
 // 復習⑤〜⑦（S〜X列）は 2026-11-30 から使わない（④を1か月ごとに回すことにしたため）。読まないので、アプリにも出ない
 
 // 復習④に ✓ を押したときは、済を付けずに④の日付を1か月後に書き換える（④を1か月ごとに回す。2026-11-30 から）。
-// 押した日が④の日付より ROLL_LATE_DAYS 日を超えて遅いときは、押した日の1か月後にする（遅れを引きずらない）
+// やった日が④の日付より ROLL_LATE_DAYS 日を超えて遅いときは、やった日の1か月後にする（遅れを引きずらない）
 const ROLL_REVIEW_INDEX = 3;
 const ROLL_LATE_DAYS = 7;
+// 予定をやった日に動かしたとき、値で入っている復習日（①②④）をやった日から数え直す（式の復習日は A列に合わせて動く）
+const MOVE_REVIEWS = [
+  { col: 11, next: function (key) { return addDays_(key, 1); } },
+  { col: 13, next: function (key) { return addDays_(key, 7); } },
+  { col: 17, next: function (key) { return addMonth_(key); } },
+];
+const EXAM_CATEGORY = '答練'; // 答練の行は日付を動かさない
+const DATE_FORMAT = 'yyyy/mm/dd';
+const UNDO_COLS = [C_DATE, C_ORIGINAL, 11, 13, 17]; // ✓ を外したときに元に戻してよい列
 const SETTINGS_SHEET = '設定';
 const SETTINGS_SUBJECT_RANGE = 'C4:C';
 
@@ -82,21 +92,22 @@ function doPost(e) {
   if (!isAuthorized_(body.token)) return json_({ ok: false, error: '合言葉が違います' });
   const actions = {
     logs: function (ss) { writeLogs_(ss, body.upsert || [], body.remove || []); },
-    done: function (ss) { writeDone_(ss, body); },
+    done: function (ss) { return writeDone_(ss, body); },
     notes: function (ss) { writeNotes_(ss, body.notes || []); },
   };
   if (!actions[body.action]) return json_({ ok: false, error: '不明な操作です' });
 
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
+  let result;
   try {
-    actions[body.action](spreadsheet_());
+    result = actions[body.action](spreadsheet_());
   } catch (err) {
     return json_({ ok: false, error: err.message });
   } finally {
     lock.releaseLock();
   }
-  return json_({ ok: true, version: VERSION });
+  return json_(Object.assign({ ok: true, version: VERSION }, result || {}));
 }
 
 function isAuthorized_(token) {
@@ -129,44 +140,50 @@ function readTodo_(ss) {
   const range = sh.getRange(TODO_FIRST_ROW, 1, last - TODO_FIRST_ROW + 1, TODO_COLS);
   const values = range.getValues();
   const shown = range.getDisplayValues();
-  const rows = values.map(function (v, i) {
-    return {
-      row: TODO_FIRST_ROW + i,
-      date: dateKey_(v[C_DATE - 1], tz, shown[i][C_DATE - 1]),
-      category: String(v[C_CAT - 1]).trim(),
-      subject: String(v[C_SUBJECT - 1]).trim(),
-      content: String(v[C_CONTENT - 1]).trim(),
-      plan: shown[i][C_PLAN - 1],
-      actual: shown[i][C_ACTUAL - 1],
-      achieved: shown[i][C_ACHIEVED - 1],
-      memo: String(v[C_MEMO - 1]).trim(),
-      review: v[C_REVIEW - 1] === true,
-      reviews: REVIEWS.map(function (r) {
-        return { date: dateKey_(v[r.date - 1], tz, shown[i][r.date - 1]), done: v[r.done - 1] === true, label: r.label };
-      }),
-    };
-  });
+  const rows = values.map(function (v, i) { return todoRow_(v, shown[i], TODO_FIRST_ROW + i, tz); });
   return { sh: sh, tz: tz, rows: rows };
 }
 
-function readSchedule_(ss) {
+// 「ToDo・実績」の1行（v はセルの値、shown は表示されている文字）
+function todoRow_(v, shown, row, tz) {
+  return {
+    row: row,
+    date: dateKey_(v[C_DATE - 1], tz, shown[C_DATE - 1]),
+    category: String(v[C_CAT - 1]).trim(),
+    subject: String(v[C_SUBJECT - 1]).trim(),
+    content: String(v[C_CONTENT - 1]).trim(),
+    plan: shown[C_PLAN - 1],
+    actual: shown[C_ACTUAL - 1],
+    achieved: shown[C_ACHIEVED - 1],
+    memo: String(v[C_MEMO - 1]).trim(),
+    review: v[C_REVIEW - 1] === true,
+    reviews: REVIEWS.map(function (r) {
+      return { date: dateKey_(v[r.date - 1], tz, shown[r.date - 1]), done: v[r.done - 1] === true, label: r.label };
+    }),
+  };
+}
+
+// 1行を、アプリに渡す予定（その行の予定と、復習の日付ごとの予定）にする
+function rowItems_(r) {
   const items = [];
-  readTodo_(ss).rows.forEach(function (r) {
-    if (!r.date) return;
+  if (!r.date) return items;
+  items.push({
+    date: r.date, category: r.category, subject: r.subject, content: r.content,
+    plan: r.plan, actual: r.actual, achieved: r.achieved, note: r.memo, row: r.row, src: r.content,
+  });
+  if (!r.review) return items;
+  r.reviews.forEach(function (rv, i) {
+    if (!rv.date) return;
     items.push({
-      date: r.date, category: r.category, subject: r.subject, content: r.content,
-      plan: r.plan, actual: r.actual, achieved: r.achieved, note: r.memo, row: r.row, src: r.content,
-    });
-    if (!r.review) return;
-    r.reviews.forEach(function (rv, i) {
-      if (!rv.date) return;
-      items.push({
-        date: rv.date, category: rv.label, subject: r.subject, content: r.content + '（' + rv.label + '）',
-        done: rv.done, review: true, row: r.row, reviewIndex: i, src: r.content,
-      });
+      date: rv.date, category: rv.label, subject: r.subject, content: r.content + '（' + rv.label + '）',
+      done: rv.done, review: true, row: r.row, reviewIndex: i, src: r.content,
     });
   });
   return items;
+}
+
+function readSchedule_(ss) {
+  return readTodo_(ss).rows.reduce(function (items, r) { return items.concat(rowItems_(r)); }, []);
 }
 
 function readSubjects_(ss) {
@@ -254,7 +271,12 @@ function writeLogs_(ss, upsert, remove) {
     .forEach(function (row) { sh.deleteRow(row); });
 }
 
-// アプリで「終わった」を押したとき、その行の達成（H列）か、復習の済チェックだけを書き換える。
+// アプリで「終わった」を押したとき、その行の達成（H列）か、復習の済チェックを書き換える。
+// body.doneDate（やった日）が予定日と違えば、日付もやった日に合わせる（2026-12-24 から）：
+//   予定 … A列をやった日にして、元の予定日を E列に残す。値で入っている復習日は数え直す（答練の行は動かさない）
+//   復習①② … その復習日（K・M列）をやった日にする
+//   復習④ … 次の日付を、やった日から見て決める
+// 書き換えた日付は changed（列・前・後）で返す。✓ を外すときに undo で受け取って元に戻す。
 // 行番号がずれていたら書き換えない（アプリが予定を読み直してからやり直す）
 function writeDone_(ss, body) {
   const sh = ss.getSheetByName(TODO_SHEET);
@@ -270,16 +292,77 @@ function writeDone_(ss, body) {
       || dateKey_(v[dateCol - 1], tz, shown[dateCol - 1]) !== String(body.date || '')) {
     throw new Error('シートの予定が変わっています。予定を読み直してからもう一度押してください');
   }
-  if (review && Number(body.reviewIndex) === ROLL_REVIEW_INDEX && body.value) {
-    const due = dateKey_(v[review.date - 1], tz, shown[review.date - 1]);
-    const today = Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
-    const next = addMonth_(daysBetween_(due, today) > ROLL_LATE_DAYS ? today : due);
-    sh.getRange(row, review.date).setValue(serial_(next)); // 式の行も値で上書きする
+  const index = review ? Number(body.reviewIndex) : -1;
+  const planned = String(body.date);
+  const doneDate = isDateKey_(body.doneDate) ? body.doneDate : '';
+  const changed = [];
+  const setDate = function (col, key) {
+    const cell = sh.getRange(row, col);
+    changed.push({ col: col, before: cellState_(cell, tz), after: key });
+    cell.setNumberFormat(DATE_FORMAT).setValue(serial_(key)); // 式の行も値で上書きする
+  };
+  let kept = 0;
+  if (!body.value) {
+    kept = undoDates_(sh, row, tz, body.undo);
+    // 元の日付の控えがアプリに無くても、予定日は E列から戻せる
+    if (!review && !(body.undo && body.undo.length)) {
+      const original = dateKey_(v[C_ORIGINAL - 1], tz, shown[C_ORIGINAL - 1]);
+      if (original) {
+        sh.getRange(row, C_DATE).setNumberFormat(DATE_FORMAT).setValue(serial_(original));
+        sh.getRange(row, C_ORIGINAL).clearContent();
+        // 値の復習日は、元の日付が分からないのでそのまま残す
+        kept = MOVE_REVIEWS.filter(function (m) { const s = cellState_(sh.getRange(row, m.col), tz); return s && s.v; }).length;
+      }
+    }
+    sh.getRange(row, review ? review.done : C_ACHIEVED).setValue(review ? false : '');
+  } else if (index === ROLL_REVIEW_INDEX) {
+    const day = doneDate || Utilities.formatDate(new Date(), tz, 'yyyy-MM-dd');
+    setDate(review.date, addMonth_(daysBetween_(planned, day) > ROLL_LATE_DAYS ? day : planned));
     sh.getRange(row, review.done).setValue(false);
-    return;
+  } else if (review) {
+    if (index < 2 && doneDate && doneDate !== planned) setDate(review.date, doneDate); // ③は動かさない
+    sh.getRange(row, review.done).setValue(true);
+  } else {
+    if (doneDate && doneDate !== planned && String(v[C_CAT - 1]).trim() !== EXAM_CATEGORY) {
+      if (v[C_ORIGINAL - 1] === '') setDate(C_ORIGINAL, planned);
+      setDate(C_DATE, doneDate);
+      MOVE_REVIEWS.forEach(function (m) {
+        const state = cellState_(sh.getRange(row, m.col), tz);
+        if (state && state.v) setDate(m.col, m.next(doneDate));
+      });
+    }
+    sh.getRange(row, C_ACHIEVED).setValue(DONE_MARK);
   }
-  if (review) sh.getRange(row, review.done).setValue(!!body.value);
-  else sh.getRange(row, C_ACHIEVED).setValue(body.value ? DONE_MARK : '');
+  SpreadsheetApp.flush(); // 式の復習日を計算し直してから読む
+  const after = sh.getRange(row, 1, 1, TODO_COLS);
+  return { changed: changed, kept: kept, items: rowItems_(todoRow_(after.getValues()[0], after.getDisplayValues()[0], row, tz)) };
+}
+
+// セルの今の中身：空なら null、式なら { f: 式 }、日付なら { v: "yyyy-MM-dd" }。式は行がずれても戻せるように R1C1 の書き方で持つ
+function cellState_(cell, tz) {
+  const f = cell.getFormulaR1C1();
+  if (f) return { f: f };
+  const key = dateKey_(cell.getValue(), tz, cell.getDisplayValue());
+  return key ? { v: key } : null;
+}
+
+// ✓ を外したとき、書き換えた日付を元に戻す。あとからシートで直された日付（書き換えたときの値と違うもの）は触らず、その数を返す
+function undoDates_(sh, row, tz, undo) {
+  let kept = 0;
+  (undo || []).forEach(function (c) {
+    if (UNDO_COLS.indexOf(c.col) < 0) return;
+    const cell = sh.getRange(row, c.col);
+    const now = cellState_(cell, tz);
+    if (!now || now.v !== c.after) { kept++; return; }
+    if (!c.before) cell.clearContent();
+    else if (c.before.f) cell.setFormulaR1C1(c.before.f);
+    else cell.setNumberFormat(DATE_FORMAT).setValue(serial_(c.before.v));
+  });
+  return kept;
+}
+
+function isDateKey_(s) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
 }
 
 // "yyyy-MM-dd" の1か月後（EDATE と同じく、月末を超える日はその月の末日にする）
@@ -292,6 +375,10 @@ function addMonth_(key) {
 function utcDay_(key) {
   const p = key.split('-').map(Number);
   return Date.UTC(p[0], p[1] - 1, p[2]) / 86400000;
+}
+function addDays_(key, n) {
+  const d = new Date((utcDay_(key) + n) * 86400000);
+  return d.getUTCFullYear() + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + d.getUTCDate()).slice(-2);
 }
 function daysBetween_(from, to) {
   return utcDay_(to) - utcDay_(from);

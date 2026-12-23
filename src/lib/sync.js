@@ -44,10 +44,14 @@ export async function pushLogs(cfg, upsert, remove) {
 // ここから下はスクリプトの版 6 以上で使える
 export const FEATURE_VERSION = 6;
 
-// 予定を「終わった」にする／戻す（シートの達成 H列、または復習の済チェックだけを書き換える）
-export async function pushDone(cfg, item, value) {
-  await post(cfg, "done", { row: item.row, reviewIndex: item.review ? item.reviewIndex : null, date: item.date, content: item.src, value });
+// 予定を「終わった」にする／戻す（シートの達成 H列、または復習の済チェックを書き換える）。
+// 版 11 以上では、doneDate（やった日）が予定日と違うと日付もやった日に合わせ、書き換えた日付（changed）とその行の今の予定（items）が返る。
+// undo は ✓ を外すときに渡す、付けたときの changed
+export async function pushDone(cfg, item, value, { doneDate, undo } = {}) {
+  return post(cfg, "done", { row: item.row, reviewIndex: item.review ? item.reviewIndex : null, date: item.date, content: item.src, value, doneDate, undo });
 }
+// この版以上のスクリプトなら、やった日を送れる
+export const DONE_DATE_VERSION = 11;
 
 // レポートの「ひとこと」を「アプリメモ」タブに送る
 export async function pushNotes(cfg, notes) {

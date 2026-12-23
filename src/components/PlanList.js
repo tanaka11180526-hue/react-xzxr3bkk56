@@ -53,9 +53,9 @@ function PrevReviewPlan({ app, item }) {
   );
 }
 
-// 遅れ（今日より前の日の、まだ済でない予定）。見出しは「遅れ 3件」、中の行に元の日付と科目を付ける
-function OverdueGroup({ app, items }) {
-  const [open, setOpen] = useState(true);
+// 遅れ（今日より前の日の、まだ済でない予定）。見出しは「遅れ 3件」、中の行に元の日付と科目を付ける。closed：最初は閉じておく（タイマー画面）
+export function OverdueGroup({ app, items, closed }) {
+  const [open, setOpen] = useState(!closed);
   return (
     <div className="plan-group plan-overdue" style={{ "--c": "#C0503A" }}>
       <button className="plan plan-group-head" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -104,7 +104,7 @@ function PlanGroup({ app, items, title, label }) {
 }
 
 // 科目のまとまりの中の予定1件（小さい行）。左に ✓、右に計画の分（計測は科目ボタンだけ。2026-11-25 に行の ▷ をやめた）
-function PlanRow({ app, item, tag, label }) {
+export function PlanRow({ app, item, tag, badge, label }) {
   const { canMarkDone, markDone } = app;
   const finished = isTaskDone(item);
   const task = item.content || "";
@@ -115,7 +115,7 @@ function PlanRow({ app, item, tag, label }) {
         <button className={"row-check" + (finished ? " on" : "")} onClick={() => markDone(item, !finished)}
           aria-label={finished ? "終わったを取り消す" : "終わった"}>{finished ? "✓" : ""}</button>
       ) : <span className="row-check-space" />}
-      <span className="row-name">{tag && <em className="row-tag">{tag}</em>}{label || task}{item.note && <small>{item.note}</small>}</span>
+      <span className="row-name">{tag && <em className="row-tag">{tag}</em>}{badge}{label || task}{item.note && <small>{item.note}</small>}</span>
       {plan > 0 && <span className="row-plan">{plan}分</span>}
     </li>
   );
